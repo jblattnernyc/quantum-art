@@ -1,0 +1,412 @@
+from __future__ import annotations
+
+import argparse
+import contextlib
+import io
+import tempfile
+import unittest
+from pathlib import Path
+from unittest import mock
+
+from PIL import Image
+
+import quantum_art.cli as cli_module
+import quantum_art.metadata as metadata_module
+from quantum_art.circuit_factory import build_circuit, generate_seed_record
+from quantum_art.hardware import backend_selection_record, extract_sampler_bitstrings
+from quantum_art.metadata import DuplicateArtifactError, prepare_mint
+from quantum_art.render import build_artwork
+from quantum_art.utils import package_versions, read_json, write_json
+
+
+class SmokeTests(unittest.TestCase):
+    def _patch_runs_dir(self, runs_dir: Path) -> None:
+        original_runs_dir = metadata_module.RUNS_DIR
+        metadata_module.RUNS_DIR = runs_dir
+        self.addCleanup(setattr, metadata_module, "RUNS_DIR", original_runs_dir)
+
+    def _write_confirmed_run(
+        self,
+        run_dir: Path,
+        *,
+        run_id: str,
+        artwork_color: tuple[int, int, int] = (8, 12, 16),
+        preview_color: tuple[int, int, int] = (8, 12, 16),
+        result_payload: dict[str, object] | None = None,
+        circuit_source_text: str = "q_0: ┤ H ├\nmeas: 1/═╩═",
+    ) -> None:
+        run_dir.mkdir(parents=True, exist_ok=True)
+        Image.new("RGB", (3000, 3000), artwork_color).save(run_dir / "artwork.png")
+        Image.new("RGB", (1000, 1000), preview_color).save(run_dir / "artwork_preview.png")
+        write_json(
+            run_dir / "manifest.json",
+            {
+                "run_id": run_id,
+                "confirmed_hardware": True,
+                "shots": 1024,
+            },
+        )
+        write_json(
+            run_dir / "backend.json",
+            {
+                "backend_name": "ibm_fez",
+                "backend_version": "1.3.37",
+                "simulator": False,
+            },
+        )
+        write_json(
+            run_dir / "job.json",
+            {
+                "job_id": "job-123",
+                "submitted_at_utc": "2026-04-08T04:16:21Z",
+                "completed_at_utc": "2026-04-08T04:16:29Z",
+                "shots": 1024,
+                "simulator": False,
+            },
+        )
+        write_json(run_dir / "counts.json", {"counts": {"00000": 5}, "shots": 1024})
+        write_json(
+            run_dir / "result_raw.json",
+            result_payload or {"result_class": "PrimitiveResult", "value": 1},
+        )
+        (run_dir / "circuit_source.qasm").write_text("OPENQASM 2.0;\n", encoding="utf-8")
+        (run_dir / "circuit_source.txt").write_text(circuit_source_text, encoding="utf-8")
+
+    def test_seeded_circuit_has_expected_registers(self) -> None:
+        seed = generate_seed_record("test-run", qubits=5, depth=2)
+        circuit = build_circuit(seed)
+        self.assertEqual(circuit.num_qubits, 5)
+        self.assertEqual(circuit.num_clbits, 5)
+        self.assertIn("meas", [register.name for register in circuit.cregs])
+
+    def test_render_is_deterministic_for_counts(self) -> None:
+        counts = {"00000": 10, "11111": 4, "00101": 2}
+        first, first_spec = build_artwork(counts, size=300)
+        second, second_spec = build_artwork(counts, size=300)
+        self.assertEqual(first.tobytes(), second.tobytes())
+        self.assertEqual(first_spec["counts_mapping_sha256"], second_spec["counts_mapping_sha256"])
+        self.assertEqual(first.mode, "RGB")
+
+    def test_json_round_trip_and_versions(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "data.json"
+            write_json(path, {"name": "Quantum Art"})
+            self.assertEqual(read_json(path)["name"], "Quantum Art")
+        versions = package_versions()
+        self.assertEqual(versions["qiskit"], "2.3.1")
+
+    def test_sampler_bitstrings_extraction_is_duck_typed(self) -> None:
+        class Register:
+            def get_bitstrings(self) -> list[str]:
+                return ["00", "11"]
+
+        class Data:
+            meas = Register()
+
+        class PubResult:
+            data = Data()
+
+        result = [PubResult()]
+        self.assertEqual(
+            extract_sampler_bitstrings(result),
+            {"register": "meas", "bitstrings": ["00", "11"]},
+        )
+
+    def test_prepare_mint_uses_provenance_heavy_attributes_and_description(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            runs_dir = Path(tmp) / "runs"
+            self._patch_runs_dir(runs_dir)
+            run_dir = runs_dir / "current"
+            circuit_source_text = "q_0: ┤ H ├\nmeas: 1/═╩═"
+            self._write_confirmed_run(
+                run_dir,
+                run_id="2026-04-08T04-16-04Z_5c71e74a",
+                circuit_source_text=circuit_source_text,
+            )
+
+            result = prepare_mint(run_dir)
+            metadata = result["metadata"]
+            attributes = metadata["attributes"]
+
+            self.assertEqual(
+                [item["name"] for item in attributes],
+                [
+                    "Backend",
+                    "Backend Version",
+                    "IBM Runtime Job ID",
+                    "Run ID",
+                    "Submitted UTC",
+                    "Completed UTC",
+                    "Shots",
+                    "Confirmed Hardware",
+                    "Simulator",
+                    "Artifact Filename",
+                    "MIME Type",
+                    "Artifact Dimensions",
+                    "Artifact SHA-256",
+                    "Source Circuit SHA-256",
+                    "Counts SHA-256",
+                    "Raw Result SHA-256",
+                ],
+            )
+            self.assertEqual(attributes[11]["value"], "3000 x 3000 px")
+            self.assertEqual(metadata["duplicate_warnings"], [])
+            self.assertEqual(metadata["duplicate_artifact_warnings"], [])
+            self.assertFalse(metadata["duplicate_artifact_override_used"])
+            self.assertEqual(metadata["artist"], "AI Universe")
+            self.assertEqual(metadata["artist_objkt_profile"], "https://objkt.com/@aiuniverse")
+            self.assertEqual(
+                metadata["description"],
+                "Part of the Quantum Art collection, this 1/1 computational artwork derives from "
+                "a confirmed run on real IBM quantum hardware (ibm_fez) completed on 2026-04-08 UTC.\n\n"
+                "IBM Runtime Job ID: job-123\n"
+                "Local Run ID: 2026-04-08T04-16-04Z_5c71e74a\n\n"
+                "The source circuit is preserved here as score and trace of the event:\n\n"
+                f"{circuit_source_text}",
+            )
+
+    def test_prepare_mint_readme_documents_public_attributes_and_description_structure(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            runs_dir = Path(tmp) / "runs"
+            self._patch_runs_dir(runs_dir)
+            run_dir = runs_dir / "current"
+            self._write_confirmed_run(run_dir, run_id="2026-04-08T04-16-04Z_5c71e74a")
+
+            result = prepare_mint(run_dir)
+            metadata = result["metadata"]
+            readme_text = result["readme_path"].read_text(encoding="utf-8")
+
+            self.assertIn(
+                "These are the intended public objkt Attributes for manual minting and historical posterity.",
+                readme_text,
+            )
+            self.assertIn(
+                "The default Description structure includes the provenance opening, IBM Runtime Job ID, "
+                "Local Run ID, and the full source circuit text from `circuit_source.txt`.",
+                readme_text,
+            )
+            self.assertIn("## Intended public objkt Attributes", readme_text)
+            self.assertIn("- Backend: `ibm_fez`", readme_text)
+            self.assertIn("- Artifact Dimensions: `3000 x 3000 px`", readme_text)
+            self.assertIn("- Artist: AI Universe", readme_text)
+            self.assertIn("- Artist objkt profile: https://objkt.com/@aiuniverse", readme_text)
+            self.assertIn(
+                f"- Raw Result SHA-256: `{metadata['result_raw_sha256']}`",
+                readme_text,
+            )
+            self.assertIn(metadata["description"], readme_text)
+
+    def test_prepare_mint_aborts_on_duplicate_canonical_artifact_hash_by_default(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            runs_dir = Path(tmp) / "runs"
+            self._patch_runs_dir(runs_dir)
+            current_run = runs_dir / "current"
+            prior_run = runs_dir / "prior"
+            self._write_confirmed_run(current_run, run_id="2026-04-09T04-29-09Z_d30fc5ee")
+            self._write_confirmed_run(prior_run, run_id="2026-04-08T04-16-04Z_5c71e74a")
+
+            with self.assertRaises(DuplicateArtifactError) as context:
+                prepare_mint(current_run)
+
+            self.assertIn("Duplicate canonical artifact detected", str(context.exception))
+            self.assertTrue(
+                any(
+                    "Exact duplicate canonical artifact hash matched prior run" in warning
+                    for warning in context.exception.warnings
+                )
+            )
+            self.assertFalse((current_run / "mint_metadata.json").exists())
+
+    def test_prepare_mint_allows_duplicate_canonical_artifact_with_explicit_override(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            runs_dir = Path(tmp) / "runs"
+            self._patch_runs_dir(runs_dir)
+            current_run = runs_dir / "current"
+            prior_run = runs_dir / "prior"
+            self._write_confirmed_run(current_run, run_id="2026-04-09T04-29-09Z_d30fc5ee")
+            self._write_confirmed_run(prior_run, run_id="2026-04-08T04-16-04Z_5c71e74a")
+
+            result = prepare_mint(current_run, allow_duplicate_artifact=True)
+
+            self.assertTrue(result["metadata"]["duplicate_artifact_override_used"])
+            self.assertTrue(result["metadata"]["duplicate_artifact_warnings"])
+            self.assertTrue(
+                any(
+                    "Exact duplicate canonical artifact hash matched prior run" in warning
+                    for warning in result["metadata"]["duplicate_artifact_warnings"]
+                )
+            )
+
+    def test_prepare_mint_warns_on_duplicate_preview_and_raw_result_hashes(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            runs_dir = Path(tmp) / "runs"
+            self._patch_runs_dir(runs_dir)
+            current_run = runs_dir / "current"
+            prior_run = runs_dir / "prior"
+            shared_result = {"result_class": "PrimitiveResult", "value": 7}
+            self._write_confirmed_run(
+                current_run,
+                run_id="2026-04-09T04-29-09Z_d30fc5ee",
+                artwork_color=(8, 12, 16),
+                preview_color=(120, 100, 80),
+                result_payload=shared_result,
+            )
+            self._write_confirmed_run(
+                prior_run,
+                run_id="2026-04-08T04-16-04Z_5c71e74a",
+                artwork_color=(16, 20, 24),
+                preview_color=(120, 100, 80),
+                result_payload=shared_result,
+            )
+
+            result = prepare_mint(current_run)
+            warnings = result["metadata"]["duplicate_warnings"]
+
+            self.assertEqual(result["metadata"]["duplicate_artifact_warnings"], [])
+            self.assertTrue(
+                any("Preview artifact hash matched prior run" in warning for warning in warnings)
+            )
+            self.assertTrue(
+                any("Raw result hash matched prior run" in warning for warning in warnings)
+            )
+
+    def test_command_all_prints_backend_job_preview_readme_and_duplicate_warnings(self) -> None:
+        args = argparse.Namespace(
+            qubits=5,
+            depth=4,
+            shots=1024,
+            timeout=7200.0,
+            size=3000,
+            preview_size=1000,
+            allow_duplicate_artifact=False,
+        )
+        fake_mint = {
+            "metadata": {
+                "title": "Quantum Art — 2026-04-09 — d30fc5ee",
+                "description": "Description",
+                "duplicate_warnings": ["Raw result hash matched prior run 2026-04-08T04-16-04Z_5c71e74a"],
+            },
+            "metadata_path": Path("/tmp/mint_metadata.json"),
+            "readme_path": Path("/tmp/README_MINTING.md"),
+        }
+
+        with (
+            mock.patch.object(cli_module, "run_simulation", return_value={"run_dir": Path("/tmp/sim-run")}),
+            mock.patch.object(
+                cli_module,
+                "run_hardware",
+                return_value={
+                    "run_dir": Path("/tmp/hw-run"),
+                    "backend_name": "ibm_fez",
+                    "job_id": "job-123",
+                },
+            ),
+            mock.patch.object(
+                cli_module,
+                "render_run",
+                return_value={
+                    "artwork_path": Path("/tmp/artwork.png"),
+                    "preview_path": Path("/tmp/artwork_preview.png"),
+                },
+            ),
+            mock.patch.object(cli_module, "prepare_mint", return_value=fake_mint),
+        ):
+            output = io.StringIO()
+            with contextlib.redirect_stdout(output):
+                exit_code = cli_module.command_all(args)
+
+        text = output.getvalue()
+        self.assertEqual(exit_code, 0)
+        self.assertIn("backend_name: ibm_fez", text)
+        self.assertIn("job_id: job-123", text)
+        self.assertIn("preview_path: /tmp/artwork_preview.png", text)
+        self.assertIn("mint_readme_path: /tmp/README_MINTING.md", text)
+        self.assertIn("duplicate_warning: Raw result hash matched prior run", text)
+
+    def test_command_mint_prep_prints_duplicate_abort_reason(self) -> None:
+        args = argparse.Namespace(run_dir="/tmp/hw-run", allow_duplicate_artifact=False)
+        with (
+            mock.patch.object(cli_module, "_resolve_run_dir", return_value=Path("/tmp/hw-run")),
+            mock.patch.object(
+                cli_module,
+                "prepare_mint",
+                side_effect=DuplicateArtifactError(
+                    "Duplicate canonical artifact detected; aborting mint-prep unless --allow-duplicate-artifact is set.",
+                    warnings=["Exact duplicate canonical artifact hash matched prior run 2026-04-08T04-16-04Z_5c71e74a"],
+                ),
+            ),
+        ):
+            output = io.StringIO()
+            with contextlib.redirect_stdout(output):
+                exit_code = cli_module.command_mint_prep(args)
+
+        text = output.getvalue()
+        self.assertEqual(exit_code, 1)
+        self.assertIn("duplicate_warning: Exact duplicate canonical artifact hash matched prior run", text)
+        self.assertIn("duplicate_abort_reason: Duplicate canonical artifact detected", text)
+
+    def test_backend_selection_record_includes_candidates_and_attempt_history(self) -> None:
+        class FakeStatus:
+            def __init__(self, pending_jobs: int, operational: bool) -> None:
+                self.pending_jobs = pending_jobs
+                self.operational = operational
+
+            def to_dict(self) -> dict[str, object]:
+                return {
+                    "pending_jobs": self.pending_jobs,
+                    "operational": self.operational,
+                }
+
+        class FakeConfiguration:
+            def __init__(self, backend_name: str, backend_version: str, n_qubits: int) -> None:
+                self.backend_name = backend_name
+                self.backend_version = backend_version
+                self.n_qubits = n_qubits
+
+            def to_dict(self) -> dict[str, object]:
+                return {
+                    "backend_name": self.backend_name,
+                    "backend_version": self.backend_version,
+                    "n_qubits": self.n_qubits,
+                    "simulator": False,
+                }
+
+        class FakeBackend:
+            def __init__(
+                self,
+                *,
+                name: str,
+                backend_version: str,
+                num_qubits: int,
+                pending_jobs: int,
+                operational: bool = True,
+            ) -> None:
+                self.name = name
+                self.backend_version = backend_version
+                self.num_qubits = num_qubits
+                self._status = FakeStatus(pending_jobs=pending_jobs, operational=operational)
+                self._configuration = FakeConfiguration(name, backend_version, num_qubits)
+
+            def status(self) -> FakeStatus:
+                return self._status
+
+            def configuration(self) -> FakeConfiguration:
+                return self._configuration
+
+        record = backend_selection_record(
+            [
+                FakeBackend(name="ibm_fez", backend_version="1.3.37", num_qubits=156, pending_jobs=0),
+                FakeBackend(name="ibm_kingston", backend_version="1.3.12", num_qubits=156, pending_jobs=1),
+            ],
+            min_qubits=5,
+            selected_backend_name="ibm_fez",
+            attempted_backends=["ibm_fez"],
+        )
+
+        self.assertEqual(record["schema"], "quantum-art.backend-selection.v1")
+        self.assertEqual(record["minimum_required_qubits"], 5)
+        self.assertEqual(record["selected_backend_name"], "ibm_fez")
+        self.assertEqual(record["attempted_backends"], ["ibm_fez"])
+        self.assertEqual(record["candidates"][0]["backend_name"], "ibm_fez")
+        self.assertEqual(record["candidates"][0]["pending_jobs"], 0)
+        self.assertEqual(record["candidates"][1]["backend_version"], "1.3.12")

@@ -1,0 +1,83 @@
+"""Per-run archive creation and manifest maintenance."""
+
+from __future__ import annotations
+
+import secrets
+from pathlib import Path
+from typing import Any
+
+from . import __version__
+from .config import RUNS_DIR
+from .utils import (
+    ensure_directory,
+    file_hashes,
+    filesystem_timestamp,
+    read_json,
+    utc_timestamp,
+    write_json,
+    write_text,
+)
+
+
+def create_run_archive(kind: str, *, runs_dir: Path = RUNS_DIR) -> tuple[Path, str]:
+    ensure_directory(runs_dir)
+    short_id = secrets.token_hex(4)
+    run_id = f"{filesystem_timestamp()}_{short_id}"
+    run_dir = runs_dir / run_id
+    run_dir.mkdir(parents=False, exist_ok=False)
+    manifest = {
+        "schema": "quantum-art.run-manifest.v1",
+        "project": "Quantum Art",
+        "run_id": run_id,
+        "run_kind": kind,
+        "created_at_utc": utc_timestamp(),
+        "confirmed_hardware": False,
+        "status": "created",
+        "software": {"quantum_art": __version__},
+        "artifact_hashes": {},
+    }
+    write_json(run_dir / "manifest.json", manifest)
+    return run_dir, run_id
+
+
+def update_manifest(run_dir: Path, **fields: Any) -> dict[str, Any]:
+    manifest_path = run_dir / "manifest.json"
+    manifest = read_json(manifest_path)
+    manifest.update(fields)
+    manifest["updated_at_utc"] = utc_timestamp()
+    write_json(manifest_path, manifest)
+    return manifest
+
+
+def refresh_hashes(run_dir: Path, *, include_manifest: bool = False) -> dict[str, str]:
+    names = [
+        "seed.json",
+        "circuit_source.qasm",
+        "circuit_source.txt",
+        "circuit_isa.txt",
+        "backend.json",
+        "backend_selection.json",
+        "job.json",
+        "result_raw.json",
+        "counts.json",
+        "bitstrings.json",
+        "provenance.json",
+        "render_spec.json",
+        "artwork.png",
+        "artwork_preview.png",
+        "mint_metadata.json",
+        "README_MINTING.md",
+    ]
+    if include_manifest:
+        names.append("manifest.json")
+    hashes = file_hashes(run_dir, names)
+    update_manifest(run_dir, artifact_hashes=hashes)
+    return hashes
+
+
+def write_archive_json(run_dir: Path, name: str, data: Any) -> None:
+    write_json(run_dir / name, data)
+
+
+def write_archive_text(run_dir: Path, name: str, text: str) -> None:
+    write_text(run_dir / name, text)

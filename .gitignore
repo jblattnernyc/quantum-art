@@ -1,0 +1,54 @@
+# Python virtual environments
+.venv/
+venv/
+.python-version
+
+# Python caches and bytecode
+__pycache__/
+*.py[cod]
+*$py.class
+
+# Python build and packaging artifacts
+*.egg-info/
+.eggs/
+build/
+dist/
+pip-wheel-metadata/
+wheelhouse/
+
+# Test, lint, and type-checker caches
+.coverage
+.coverage.*
+coverage.xml
+htmlcov/
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.hypothesis/
+
+# Local environment and scratch files
+.env
+.env.*
+*.local
+scratch/
+tmp/
+
+# Editors and operating system artifacts
+.DS_Store
+Thumbs.db
+.idea/
+.vscode/
+
+# Generated project outputs
+runs/*
+!runs/.gitkeep
+exports/*
+!exports/.gitkeep
+
+# Credential and secret material must never be tracked
+qiskit-ibm.json
+qiskitrc
+*.pem
+*.key
+*.seed
+wallet*

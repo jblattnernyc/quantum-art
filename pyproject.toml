@@ -1,0 +1,23 @@
+[build-system]
+requires = ["setuptools>=77"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "quantum-art"
+version = "0.1.0"
+description = "Provenance-first quantum hardware art workflow."
+readme = "README.md"
+requires-python = ">=3.13,<3.14"
+dependencies = [
+  "qiskit==2.3.1",
+  "qiskit-aer==0.17.2",
+  "qiskit-ibm-runtime==0.46.1",
+  "Pillow",
+]
+
+[project.scripts]
+quantum-art = "quantum_art.cli:main"
+
+[tool.setuptools.packages.find]
+where = ["src"]
+

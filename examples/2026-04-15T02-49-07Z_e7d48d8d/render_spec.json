@@ -1,0 +1,358 @@
+{
+  "bit_width": 5,
+  "canonical_artifact": {
+    "dimensions": [
+      3000,
+      3000
+    ],
+    "filename": "artwork.png",
+    "mime_type": "image/png",
+    "sha256": "7cbb9349e3be0a562af266c8c411ed93279391174a13e2362b2d00d01ff9a936"
+  },
+  "counts_file_sha256": "95e57c4f669364841738bd693f6bf5e74c61f2cc94f5d7a7f6432f30258ad9ab",
+  "counts_mapping_sha256": "1f64e482f4c2c3c6e66b90c599f3ac820ecc01ea6208c4192b16524122139a2d",
+  "created_at_utc": "2026-04-15T02:50:19Z",
+  "image_size_px": 3000,
+  "mapping": {
+    "area": "The observed count determines disk radius using square-root scaling.",
+    "layout": "All possible measured bitstrings are ordered numerically and placed in a square grid.",
+    "luminance": "Observed relative frequency determines color blending against the background.",
+    "palette": "Hue is deterministic from the counts hash, bitstring index, and Hamming weight.",
+    "path": "Nonzero states are connected in descending observed-count order; line width is count-derived.",
+    "position": "The integer value of each bitstring determines its grid cell."
+  },
+  "mode": "RGB",
+  "points": [
+    {
+      "bitstring": "00000",
+      "center": [
+        450.0,
+        450.0
+      ],
+      "count": 51,
+      "frequency": 0.0498046875,
+      "radius": 137.2124
+    },
+    {
+      "bitstring": "00001",
+      "center": [
+        870.0,
+        450.0
+      ],
+      "count": 21,
+      "frequency": 0.0205078125,
+      "radius": 88.0477
+    },
+    {
+      "bitstring": "00010",
+      "center": [
+        1290.0,
+        450.0
+      ],
+      "count": 6,
+      "frequency": 0.005859375,
+      "radius": 47.0635
+    },
+    {
+      "bitstring": "00011",
+      "center": [
+        1710.0,
+        450.0
+      ],
+      "count": 17,
+      "frequency": 0.0166015625,
+      "radius": 79.2196
+    },
+    {
+      "bitstring": "00100",
+      "center": [
+        2130.0,
+        450.0
+      ],
+      "count": 69,
+      "frequency": 0.0673828125,
+      "radius": 159.6
+    },
+    {
+      "bitstring": "00101",
+      "center": [
+        2550.0,
+        450.0
+      ],
+      "count": 44,
+      "frequency": 0.04296875,
+      "radius": 127.4485
+    },
+    {
+      "bitstring": "00110",
+      "center": [
+        450.0,
+        870.0
+      ],
+      "count": 15,
+      "frequency": 0.0146484375,
+      "radius": 74.4139
+    },
+    {
+      "bitstring": "00111",
+      "center": [
+        870.0,
+        870.0
+      ],
+      "count": 9,
+      "frequency": 0.0087890625,
+      "radius": 57.6407
+    },
+    {
+      "bitstring": "01000",
+      "center": [
+        1290.0,
+        870.0
+      ],
+      "count": 54,
+      "frequency": 0.052734375,
+      "radius": 141.1904
+    },
+    {
+      "bitstring": "01001",
+      "center": [
+        1710.0,
+        870.0
+      ],
+      "count": 40,
+      "frequency": 0.0390625,
+      "radius": 121.5174
+    },
+    {
+      "bitstring": "01010",
+      "center": [
+        2130.0,
+        870.0
+      ],
+      "count": 14,
+      "frequency": 0.013671875,
+      "radius": 71.8906
+    },
+    {
+      "bitstring": "01011",
+      "center": [
+        2550.0,
+        870.0
+      ],
+      "count": 50,
+      "frequency": 0.048828125,
+      "radius": 135.8605
+    },
+    {
+      "bitstring": "01100",
+      "center": [
+        450.0,
+        1290.0
+      ],
+      "count": 50,
+      "frequency": 0.048828125,
+      "radius": 135.8605
+    },
+    {
+      "bitstring": "01101",
+      "center": [
+        870.0,
+        1290.0
+      ],
+      "count": 42,
+      "frequency": 0.041015625,
+      "radius": 124.5182
+    },
+    {
+      "bitstring": "01110",
+      "center": [
+        1290.0,
+        1290.0
+      ],
+      "count": 9,
+      "frequency": 0.0087890625,
+      "radius": 57.6407
+    },
+    {
+      "bitstring": "01111",
+      "center": [
+        1710.0,
+        1290.0
+      ],
+      "count": 20,
+      "frequency": 0.01953125,
+      "radius": 85.9258
+    },
+    {
+      "bitstring": "10000",
+      "center": [
+        2130.0,
+        1290.0
+      ],
+      "count": 22,
+      "frequency": 0.021484375,
+      "radius": 90.1197
+    },
+    {
+      "bitstring": "10001",
+      "center": [
+        2550.0,
+        1290.0
+      ],
+      "count": 18,
+      "frequency": 0.017578125,
+      "radius": 81.5163
+    },
+    {
+      "bitstring": "10010",
+      "center": [
+        450.0,
+        1710.0
+      ],
+      "count": 62,
+      "frequency": 0.060546875,
+      "radius": 151.2879
+    },
+    {
+      "bitstring": "10011",
+      "center": [
+        870.0,
+        1710.0
+      ],
+      "count": 56,
+      "frequency": 0.0546875,
+      "radius": 143.7813
+    },
+    {
+      "bitstring": "10100",
+      "center": [
+        1290.0,
+        1710.0
+      ],
+      "count": 13,
+      "frequency": 0.0126953125,
+      "radius": 69.2756
+    },
+    {
+      "bitstring": "10101",
+      "center": [
+        1710.0,
+        1710.0
+      ],
+      "count": 42,
+      "frequency": 0.041015625,
+      "radius": 124.5182
+    },
+    {
+      "bitstring": "10110",
+      "center": [
+        2130.0,
+        1710.0
+      ],
+      "count": 31,
+      "frequency": 0.0302734375,
+      "radius": 106.9767
+    },
+    {
+      "bitstring": "10111",
+      "center": [
+        2550.0,
+        1710.0
+      ],
+      "count": 55,
+      "frequency": 0.0537109375,
+      "radius": 142.4917
+    },
+    {
+      "bitstring": "11000",
+      "center": [
+        450.0,
+        2130.0
+      ],
+      "count": 7,
+      "frequency": 0.0068359375,
+      "radius": 50.8344
+    },
+    {
+      "bitstring": "11001",
+      "center": [
+        870.0,
+        2130.0
+      ],
+      "count": 14,
+      "frequency": 0.013671875,
+      "radius": 71.8906
+    },
+    {
+      "bitstring": "11010",
+      "center": [
+        1290.0,
+        2130.0
+      ],
+      "count": 45,
+      "frequency": 0.0439453125,
+      "radius": 128.8886
+    },
+    {
+      "bitstring": "11011",
+      "center": [
+        1710.0,
+        2130.0
+      ],
+      "count": 31,
+      "frequency": 0.0302734375,
+      "radius": 106.9767
+    },
+    {
+      "bitstring": "11100",
+      "center": [
+        2130.0,
+        2130.0
+      ],
+      "count": 11,
+      "frequency": 0.0107421875,
+      "radius": 63.7242
+    },
+    {
+      "bitstring": "11101",
+      "center": [
+        2550.0,
+        2130.0
+      ],
+      "count": 15,
+      "frequency": 0.0146484375,
+      "radius": 74.4139
+    },
+    {
+      "bitstring": "11110",
+      "center": [
+        450.0,
+        2550.0
+      ],
+      "count": 55,
+      "frequency": 0.0537109375,
+      "radius": 142.4917
+    },
+    {
+      "bitstring": "11111",
+      "center": [
+        870.0,
+        2550.0
+      ],
+      "count": 36,
+      "frequency": 0.03515625,
+      "radius": 115.2815
+    }
+  ],
+  "preview_artifact": {
+    "dimensions": [
+      1000,
+      1000
+    ],
+    "filename": "artwork_preview.png",
+    "mime_type": "image/png",
+    "sha256": "064fe7e9a3ed588490648d09fad567f38cce123b70de48b9bca393e10ca53269"
+  },
+  "schema": "quantum-art.render-spec.v1",
+  "total_shots": 1024
+}
