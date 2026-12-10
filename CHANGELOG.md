@@ -7,6 +7,7 @@ The format follows a concise release-style structure. Dates use UTC calendar dat
 ## [Unreleased]
 
 ### Added
+- Hardware manifest v2 adds a hashed QPY copy of the exact circuit submitted to the sampler so the transpiled instructions and physical layout can be reconstructed offline.
 - Retain accepted IBM job identifiers for recovery after interrupted collection, validate mint provenance before generating public metadata, and protect previously rendered work from replacement.
 - Offline, read-only artwork verification and a reproducible example from the April 15, 2026 IBM hardware run.
 

@@ -10,8 +10,10 @@ from types import SimpleNamespace
 from unittest import mock
 
 from PIL import Image
+from qiskit import qpy
+from qiskit.transpiler import CouplingMap, generate_preset_pass_manager
 
-from quantum_art.archive import create_run_archive, refresh_hashes, update_manifest
+from quantum_art.archive import HARDWARE_MANIFEST_V2, create_run_archive, refresh_hashes, update_manifest
 from quantum_art.utils import sha256_file
 
 import quantum_art.hardware as hardware_module
@@ -133,6 +135,15 @@ class SmokeTests(unittest.TestCase):
                         prepare_mint(run)
                     self.assertEqual(before, {p: p.read_bytes() for p in run.iterdir()})
 
+    def test_v2_mint_requires_qpy_digest(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            run = Path(tmp)
+            self._write_confirmed_run(run, run_id="example")
+            update_manifest(run, schema=HARDWARE_MANIFEST_V2)
+            with self.assertRaisesRegex(ValueError, "missing SHA-256 for circuit_isa.qpy"):
+                prepare_mint(run)
+            self.assertFalse((run / "mint_metadata.json").exists())
+
     def test_timeout_and_recovery_use_single_submission(self):
         with tempfile.TemporaryDirectory() as tmp, contextlib.ExitStack() as stack:
             def patch(name, **kwargs):
@@ -144,9 +155,34 @@ class SmokeTests(unittest.TestCase):
             backend = SimpleNamespace(name="test_qpu")
             patch("candidate_backends", return_value=[backend, backend])
             patch("backend_metadata", return_value={"backend_name": backend.name, "simulator": False})
-            patch("generate_preset_pass_manager").return_value.run.side_effect = lambda circuit: circuit
+            manager = generate_preset_pass_manager(
+                optimization_level=1, coupling_map=CouplingMap.from_line(3),
+                basis_gates=["sx", "rz", "cx", "x"], initial_layout=[2, 1], seed_transpiler=5,
+            )
+            patch("generate_preset_pass_manager", return_value=manager)
             sampler = patch("SamplerV2").return_value
             job = sampler.run.return_value
+            def check_submission(circuits, *, shots):
+                (submitted,) = circuits
+                archive = run / "circuit_isa.qpy"
+                manifest = read_json(run / "manifest.json")
+                self.assertEqual(manifest["artifact_hashes"][archive.name], sha256_file(archive))
+                with archive.open("rb") as stream:
+                    (restored,) = qpy.load(stream)
+                self.assertEqual(restored, submitted)
+                self.assertEqual(restored.num_qubits, 3)
+                self.assertEqual(restored.layout.initial_index_layout(), submitted.layout.initial_index_layout())
+                self.assertEqual(restored.layout.final_index_layout(), submitted.layout.final_index_layout())
+                for saved, sent in zip(restored.data, submitted.data, strict=True):
+                    self.assertEqual(saved.operation.name, sent.operation.name)
+                    self.assertEqual(saved.operation.params, sent.operation.params)
+                    self.assertEqual([restored.find_bit(q).index for q in saved.qubits],
+                                     [submitted.find_bit(q).index for q in sent.qubits])
+                    self.assertEqual([restored.find_bit(c).index for c in saved.clbits],
+                                     [submitted.find_bit(c).index for c in sent.clbits])
+                return job
+
+            sampler.run.side_effect = check_submission
             job.job_id.return_value = "test-job"
             job.backend.return_value = backend
             job.status.return_value = "RUNNING"
@@ -159,6 +195,13 @@ class SmokeTests(unittest.TestCase):
             manifest = read_json(run / "manifest.json")
             self.assertEqual(manifest["status"], "hardware_recovery_needed")
             self.assertEqual(manifest["last_failure"]["error_type"], "TimeoutError")
+            qpy_path = run / "circuit_isa.qpy"
+            original = qpy_path.read_bytes()
+            qpy_path.write_bytes(b"altered")
+            with self.assertRaisesRegex(ValueError, "circuit_isa.qpy SHA-256"):
+                hardware_module.recover_hardware(run)
+            service.job.assert_not_called()
+            qpy_path.write_bytes(original)
             service.job.return_value = job
             job.result.side_effect = None
             register = SimpleNamespace(get_counts=lambda: {"00": 4})

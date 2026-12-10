@@ -23,6 +23,9 @@ from .utils import (
 )
 
 
+HARDWARE_MANIFEST_V2 = "quantum-art.run-manifest.v2"
+
+
 @contextmanager
 def archive_lock(run_dir: Path):
     """Serialize archive writers using a process-scoped lock on the directory."""
@@ -41,7 +44,7 @@ def create_run_archive(kind: str, *, runs_dir: Path = RUNS_DIR) -> tuple[Path, s
     run_dir = runs_dir / run_id
     run_dir.mkdir(parents=False, exist_ok=False)
     manifest = {
-        "schema": "quantum-art.run-manifest.v1",
+        "schema": HARDWARE_MANIFEST_V2 if kind == "hardware" else "quantum-art.run-manifest.v1",
         "project": "Quantum Art",
         "run_id": run_id,
         "run_kind": kind,
@@ -71,12 +74,21 @@ def check_archived_hashes(run_dir: Path, hashes: dict[str, str]) -> None:
             raise ValueError(f"{name} SHA-256 disagrees with manifest.json.")
 
 
+def check_isa_qpy(run_dir: Path, manifest: dict[str, Any]) -> None:
+    if manifest.get("schema") == HARDWARE_MANIFEST_V2:
+        digest = manifest.get("artifact_hashes", {}).get("circuit_isa.qpy")
+        if not digest:
+            raise ValueError("manifest.json missing SHA-256 for circuit_isa.qpy.")
+        check_archived_hashes(run_dir, {"circuit_isa.qpy": digest})
+
+
 def refresh_hashes(run_dir: Path, *, include_manifest: bool = False) -> dict[str, str]:
     names = [
         "seed.json",
         "circuit_source.qasm",
         "circuit_source.txt",
         "circuit_isa.txt",
+        "circuit_isa.qpy",
         "backend.json",
         "backend_selection.json",
         "job.json",

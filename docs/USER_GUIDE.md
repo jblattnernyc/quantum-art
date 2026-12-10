@@ -54,6 +54,19 @@ make all
 
 `make test` reinstalls the local package before running the suite so the tests exercise the current code, not a stale installed copy.
 
+## Reopen the submitted circuit
+
+New hardware runs use manifest v2. Before submission, the workflow writes the exact transpiled circuit passed to the sampler to `circuit_isa.qpy` and records its SHA-256 in `manifest.json` under `artifact_hashes`. The text drawing in `circuit_isa.txt` remains available for inspection. Historical v1 archives retain their original evidence.
+
+With the project's Qiskit installation, load the archived circuit offline:
+
+```python
+from qiskit import qpy
+
+with open("runs/<run-id>/circuit_isa.qpy", "rb") as stream:
+    (submitted_circuit,) = qpy.load(stream)
+```
+
 ## Recover an interrupted IBM job
 
 If result collection stops after IBM accepts a job, the archive retains the job ID, backend and submission time in `job.json`. Retrieve the original job using your saved Runtime account:

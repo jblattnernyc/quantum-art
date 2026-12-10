@@ -4,13 +4,16 @@ from __future__ import annotations
 
 from datetime import UTC, datetime
 from pathlib import Path
+from tempfile import TemporaryDirectory
 from typing import Any
 
+from qiskit import qpy
 from qiskit.transpiler.preset_passmanagers import generate_preset_pass_manager
 from qiskit_ibm_runtime import QiskitRuntimeService, SamplerV2
 
 from .archive import (
     archive_lock,
+    check_isa_qpy,
     create_run_archive,
     refresh_hashes,
     update_manifest,
@@ -303,6 +306,16 @@ def run_hardware(
         # Once submission begins, a transport failure can leave its outcome unknown.
         # Never try a second backend after crossing this boundary.
         with archive_lock(run_dir):
+            try:
+                with TemporaryDirectory(dir=run_dir) as staging:
+                    staged = Path(staging) / "circuit_isa.qpy"
+                    with staged.open("wb") as stream:
+                        qpy.dump(isa_circuit, stream)
+                    staged.replace(run_dir / staged.name)
+                submission_hashes = refresh_hashes(run_dir)
+            except Exception as exc:
+                update_manifest(run_dir, status="hardware_failed", error_type=type(exc).__name__)
+                raise RuntimeError(f"Could not archive the submission circuit in {run_dir}.") from exc
             submitted_at = utc_timestamp()
             try:
                 job = SamplerV2(mode=backend).run([isa_circuit], shots=shots)
@@ -316,9 +329,9 @@ def run_hardware(
                 "submitted_at_utc": submitted_at, "shots": shots, "simulator": False,
             }
             write_archive_json(run_dir, "job.json", submission)
-            refresh_hashes(run_dir)
+            submission_hashes["job.json"] = sha256_file(run_dir / "job.json")
             update_manifest(
-                run_dir, status="hardware_submitted", job_id=job_id,
+                run_dir, status="hardware_submitted", artifact_hashes=submission_hashes, job_id=job_id,
                 backend_name=metadata["backend_name"], submitted_at_utc=submitted_at, shots=shots,
             )
             return _collect_job(run_dir, job, submission, metadata, run_id, timeout)
@@ -343,6 +356,7 @@ def recover_hardware(run_dir: Path, *, timeout: float | None = 7200.0) -> dict[s
         manifest = read_json(run_dir / "manifest.json")
         if manifest.get("confirmed_hardware") or manifest.get("run_kind") != "hardware":
             raise ValueError("Recovery requires an unconfirmed hardware archive.")
+        check_isa_qpy(run_dir, manifest)
         submission = read_json(run_dir / "job.json")
         job_id = submission.get("job_id")
         if not job_id or job_id == "unknown":
@@ -383,6 +397,7 @@ def _archive_job_result(run_dir, job, submission, metadata, run_id, timeout):
     submitted_at = submission["submitted_at_utc"]
     job_id = submission["job_id"]
     result = job.result(timeout=timeout)
+    check_isa_qpy(run_dir, read_json(run_dir / "manifest.json"))
     completed_at = submission.get("completed_at_utc")
     if not completed_at:
         finished = job.metrics().get("timestamps", {}).get("finished")
@@ -472,4 +487,5 @@ def confirmed_manifest(run_dir: Path) -> dict[str, Any]:
     manifest = read_json(run_dir / "manifest.json")
     if manifest.get("confirmed_hardware") is not True:
         raise ValueError(f"{run_dir} is not a confirmed hardware run.")
+    check_isa_qpy(run_dir, manifest)
     return manifest
