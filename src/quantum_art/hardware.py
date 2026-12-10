@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
@@ -9,6 +10,7 @@ from qiskit.transpiler.preset_passmanagers import generate_preset_pass_manager
 from qiskit_ibm_runtime import QiskitRuntimeService, SamplerV2
 
 from .archive import (
+    archive_lock,
     create_run_archive,
     refresh_hashes,
     update_manifest,
@@ -18,7 +20,7 @@ from .archive import (
 from .circuit_factory import build_circuit, generate_seed_record, persist_source_circuit
 from .config import DEFAULT_DEPTH, DEFAULT_QUBITS, DEFAULT_SHOTS
 from .provenance import add_path_summary, base_provenance
-from .utils import coerce_jsonable, package_versions, read_json, sha256_file, utc_timestamp
+from .utils import coerce_jsonable, package_versions, read_json, sha256_file, sha256_json, utc_timestamp
 
 
 def load_service() -> QiskitRuntimeService:
@@ -59,7 +61,7 @@ def _backend_configuration(backend: Any) -> dict[str, Any]:
 def backend_metadata(backend: Any) -> dict[str, Any]:
     config = _backend_configuration(backend)
     status = _backend_status(backend)
-    simulator = bool(config.get("simulator", getattr(backend, "simulator", True)))
+    simulator = config.get("simulator", getattr(backend, "simulator", None)) is not False
     return {
         "backend_name": getattr(backend, "name", config.get("backend_name")),
         "backend_version": getattr(backend, "backend_version", config.get("backend_version")),
@@ -192,11 +194,10 @@ def _sampler_classical_registers(result: Any) -> list[tuple[str, Any]]:
 
 def _job_id(job: Any) -> str:
     job_id = getattr(job, "job_id", None)
-    if callable(job_id):
-        return str(job_id())
-    if job_id is not None:
-        return str(job_id)
-    return "unknown"
+    value = job_id() if callable(job_id) else job_id
+    if not isinstance(value, str) or not value.strip() or value == "unknown":
+        raise ValueError("IBM Runtime did not supply a job ID.")
+    return value
 
 
 def _job_status(job: Any) -> str:
@@ -231,7 +232,7 @@ def run_hardware(
     run_dir, run_id = create_run_archive("hardware")
     seed = generate_seed_record(run_id, qubits=qubits, depth=depth)
     circuit = build_circuit(seed)
-    seed_summary = persist_source_circuit(run_dir, seed, circuit)
+    persist_source_circuit(run_dir, seed, circuit)
 
     service = load_service()
     candidates = candidate_backends(service, min_qubits=qubits, limit=3)
@@ -282,96 +283,6 @@ def run_hardware(
                 isa_circuit.draw(output="text", idle_wires=False).single_string(),
             )
 
-            submitted_at = utc_timestamp()
-            sampler = SamplerV2(mode=backend)
-            job = sampler.run([isa_circuit], shots=shots)
-            job_id = _job_id(job)
-            write_archive_json(
-                run_dir,
-                "job.json",
-                {
-                    "backend_name": metadata["backend_name"],
-                    "job_id": job_id,
-                    "submitted_at_utc": submitted_at,
-                    "shots": shots,
-                    "initial_status": _job_status(job),
-                    "simulator": False,
-                },
-            )
-
-            result = job.result(timeout=timeout)
-            completed_at = utc_timestamp()
-            counts = extract_sampler_counts(result)
-            bitstrings = extract_sampler_bitstrings(result)
-            write_archive_json(
-                run_dir,
-                "job.json",
-                {
-                    "backend_name": metadata["backend_name"],
-                    "job_id": job_id,
-                    "submitted_at_utc": submitted_at,
-                    "completed_at_utc": completed_at,
-                    "shots": shots,
-                    "final_status": _job_status(job),
-                    "simulator": False,
-                },
-            )
-            write_archive_json(run_dir, "counts.json", {"counts": counts, "shots": shots})
-            if bitstrings is not None:
-                write_archive_json(
-                    run_dir,
-                    "bitstrings.json",
-                    {
-                        "schema": "quantum-art.bitstrings.v1",
-                        "register": bitstrings["register"],
-                        "shots": shots,
-                        "bitstrings": bitstrings["bitstrings"],
-                    },
-                )
-            write_archive_json(run_dir, "result_raw.json", _raw_result_summary(result))
-            provenance = base_provenance(
-                run_id,
-                run_kind="hardware",
-                seed_hash=seed_summary["seed_sha256"],
-            )
-            provenance.update(
-                {
-                    "confirmed_hardware": True,
-                    "backend_name": metadata["backend_name"],
-                    "backend_simulator": False,
-                    "job_id": job_id,
-                    "submitted_at_utc": submitted_at,
-                    "completed_at_utc": completed_at,
-                    "shots": shots,
-                    "counts_sha256": sha256_file(run_dir / "counts.json"),
-                    "result_raw_sha256": sha256_file(run_dir / "result_raw.json"),
-                    "backend_selection_sha256": sha256_file(run_dir / "backend_selection.json"),
-                    "packages": package_versions(),
-                }
-            )
-            if bitstrings is not None:
-                provenance["bitstrings_sha256"] = sha256_file(run_dir / "bitstrings.json")
-            write_archive_json(run_dir, "provenance.json", add_path_summary(provenance, run_dir))
-            refresh_hashes(run_dir)
-            update_manifest(
-                run_dir,
-                status="confirmed_hardware_complete",
-                confirmed_hardware=True,
-                simulator=False,
-                backend_name=metadata["backend_name"],
-                backend_version=metadata.get("backend_version"),
-                job_id=job_id,
-                submitted_at_utc=submitted_at,
-                shots=shots,
-                completed_at_utc=completed_at,
-            )
-            return {
-                "run_dir": run_dir,
-                "run_id": run_id,
-                "backend_name": metadata["backend_name"],
-                "job_id": job_id,
-                "counts": counts,
-            }
         except Exception as exc:
             failure = {
                 "backend_name": metadata.get("backend_name"),
@@ -387,8 +298,30 @@ def run_hardware(
                 confirmed_hardware=False,
                 last_failure=failure,
             )
-            if (run_dir / "job.json").exists():
-                break
+            continue
+
+        # Once submission begins, a transport failure can leave its outcome unknown.
+        # Never try a second backend after crossing this boundary.
+        with archive_lock(run_dir):
+            submitted_at = utc_timestamp()
+            try:
+                job = SamplerV2(mode=backend).run([isa_circuit], shots=shots)
+                job_id = _job_id(job)
+            except Exception as exc:
+                update_manifest(run_dir, status="submission_unresolved", backend_name=metadata["backend_name"],
+                                submitted_at_utc=submitted_at, error_type=type(exc).__name__)
+                raise RuntimeError(f"Submission outcome unresolved. Check IBM Runtime for {run_dir}.") from exc
+            submission = {
+                "backend_name": metadata["backend_name"], "job_id": job_id,
+                "submitted_at_utc": submitted_at, "shots": shots, "simulator": False,
+            }
+            write_archive_json(run_dir, "job.json", submission)
+            refresh_hashes(run_dir)
+            update_manifest(
+                run_dir, status="hardware_submitted", job_id=job_id,
+                backend_name=metadata["backend_name"], submitted_at_utc=submitted_at, shots=shots,
+            )
+            return _collect_job(run_dir, job, submission, metadata, run_id, timeout)
 
     write_archive_json(
         run_dir,
@@ -402,6 +335,137 @@ def run_hardware(
     refresh_hashes(run_dir)
     update_manifest(run_dir, status="hardware_failed", confirmed_hardware=False)
     raise RuntimeError(f"Hardware run failed; archived failure details in {run_dir}.")
+
+
+def recover_hardware(run_dir: Path, *, timeout: float | None = 7200.0) -> dict[str, Any]:
+    """Retrieve the submitted job by ID and complete its original archive."""
+    with archive_lock(run_dir):
+        manifest = read_json(run_dir / "manifest.json")
+        if manifest.get("confirmed_hardware") or manifest.get("run_kind") != "hardware":
+            raise ValueError("Recovery requires an unconfirmed hardware archive.")
+        submission = read_json(run_dir / "job.json")
+        job_id = submission.get("job_id")
+        if not job_id or job_id == "unknown":
+            raise ValueError("No recoverable IBM job ID in job.json.")
+        metadata = read_json(run_dir / "backend.json")
+        if submission.get("simulator") is not False or metadata.get("simulator") is not False:
+            raise ValueError("Recovery requires explicit non-simulator evidence.")
+        for field in ("job_id", "backend_name", "shots", "submitted_at_utc"):
+            if field in manifest and manifest[field] != submission.get(field):
+                raise ValueError(f"job.json {field} disagrees with manifest.json.")
+        for name, digest in manifest.get("artifact_hashes", {}).items():
+            # Result files can be incomplete after an interrupted collection.
+            if name in {"seed.json", "circuit_source.txt", "circuit_source.qasm", "circuit_isa.txt",
+                        "backend.json", "backend_selection.json"} and sha256_file(run_dir / name) != digest:
+                raise ValueError(f"{name} SHA-256 mismatch.")
+        job = load_service().job(job_id)
+        if (_job_id(job) != job_id or job.backend().name != submission["backend_name"]
+                or metadata["backend_name"] != submission["backend_name"]):
+            raise ValueError("Retrieved job ID or backend disagrees with the archive.")
+        return _collect_job(run_dir, job, submission, metadata, manifest["run_id"], timeout)
+
+
+def _collect_job(run_dir, job, submission, metadata, run_id, timeout):
+    try:
+        return _archive_job_result(run_dir, job, submission, metadata, run_id, timeout)
+    except Exception as exc:
+        status = _job_status(job)
+        terminal = status.upper() in {"ERROR", "CANCELLED"}
+        update_manifest(run_dir, status="hardware_failed" if terminal else "hardware_recovery_needed",
+                        last_failure={"error_type": type(exc).__name__, "job_status": status,
+                                      "recorded_at_utc": utc_timestamp()})
+        raise RuntimeError(f"Collection failed for job {submission['job_id']} ({status}). "
+                           f"Submission details preserved in {run_dir}/job.json.") from exc
+
+
+def _archive_job_result(run_dir, job, submission, metadata, run_id, timeout):
+    shots = submission["shots"]
+    submitted_at = submission["submitted_at_utc"]
+    job_id = submission["job_id"]
+    result = job.result(timeout=timeout)
+    completed_at = submission.get("completed_at_utc")
+    if not completed_at:
+        finished = job.metrics().get("timestamps", {}).get("finished")
+        if not finished:
+            raise ValueError("IBM Runtime has not supplied a completion timestamp.")
+        stamp = datetime.fromisoformat(finished)
+        if stamp.tzinfo is None:
+            raise ValueError("IBM completion timestamp lacks a timezone.")
+        completed_at = stamp.astimezone(UTC).isoformat().replace("+00:00", "Z")
+    counts = extract_sampler_counts(result)
+    if sum(counts.values()) != shots:
+        raise ValueError("Result shot count disagrees with job.json")
+    bitstrings = extract_sampler_bitstrings(result)
+    write_archive_json(
+        run_dir,
+        "job.json",
+        {
+            "backend_name": metadata["backend_name"],
+            "job_id": job_id,
+            "submitted_at_utc": submitted_at,
+            "completed_at_utc": completed_at,
+            "shots": shots,
+            "final_status": _job_status(job),
+            "simulator": False,
+        },
+    )
+    write_archive_json(run_dir, "counts.json", {"counts": counts, "shots": shots})
+    if bitstrings is not None:
+        write_archive_json(
+            run_dir,
+            "bitstrings.json",
+            {
+                "schema": "quantum-art.bitstrings.v1",
+                "register": bitstrings["register"],
+                "shots": shots,
+                "bitstrings": bitstrings["bitstrings"],
+            },
+        )
+    write_archive_json(run_dir, "result_raw.json", _raw_result_summary(result))
+    provenance = base_provenance(
+        run_id,
+        run_kind="hardware",
+        seed_hash=sha256_json(read_json(run_dir / "seed.json")),
+    )
+    provenance.update(
+        {
+            "confirmed_hardware": True,
+            "backend_name": metadata["backend_name"],
+            "backend_simulator": False,
+            "job_id": job_id,
+            "submitted_at_utc": submitted_at,
+            "completed_at_utc": completed_at,
+            "shots": shots,
+            "counts_sha256": sha256_file(run_dir / "counts.json"),
+            "result_raw_sha256": sha256_file(run_dir / "result_raw.json"),
+            "packages": package_versions(),
+        }
+    )
+    if (run_dir / "backend_selection.json").is_file():
+        provenance["backend_selection_sha256"] = sha256_file(run_dir / "backend_selection.json")
+    if bitstrings is not None:
+        provenance["bitstrings_sha256"] = sha256_file(run_dir / "bitstrings.json")
+    write_archive_json(run_dir, "provenance.json", add_path_summary(provenance, run_dir))
+    refresh_hashes(run_dir)
+    update_manifest(
+        run_dir,
+        status="confirmed_hardware_complete",
+        confirmed_hardware=True,
+        simulator=False,
+        backend_name=metadata["backend_name"],
+        backend_version=metadata.get("backend_version"),
+        job_id=job_id,
+        submitted_at_utc=submitted_at,
+        shots=shots,
+        completed_at_utc=completed_at,
+    )
+    return {
+        "run_dir": run_dir,
+        "run_id": run_id,
+        "backend_name": metadata["backend_name"],
+        "job_id": job_id,
+        "counts": counts,
+    }
 
 
 def confirmed_manifest(run_dir: Path) -> dict[str, Any]:

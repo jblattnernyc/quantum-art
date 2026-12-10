@@ -2,7 +2,10 @@
 
 from __future__ import annotations
 
+import fcntl
+import os
 import secrets
+from contextlib import contextmanager
 from pathlib import Path
 from typing import Any
 
@@ -13,10 +16,22 @@ from .utils import (
     file_hashes,
     filesystem_timestamp,
     read_json,
+    sha256_file,
     utc_timestamp,
     write_json,
     write_text,
 )
+
+
+@contextmanager
+def archive_lock(run_dir: Path):
+    """Serialize archive writers using a process-scoped lock on the directory."""
+    fd = os.open(run_dir, os.O_RDONLY)
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX)
+        yield
+    finally:
+        os.close(fd)
 
 
 def create_run_archive(kind: str, *, runs_dir: Path = RUNS_DIR) -> tuple[Path, str]:
@@ -47,6 +62,13 @@ def update_manifest(run_dir: Path, **fields: Any) -> dict[str, Any]:
     manifest["updated_at_utc"] = utc_timestamp()
     write_json(manifest_path, manifest)
     return manifest
+
+
+def check_archived_hashes(run_dir: Path, hashes: dict[str, str]) -> None:
+    """Check prior evidence before any operation that refreshes its digests."""
+    for name, digest in hashes.items():
+        if Path(name).name != name or sha256_file(run_dir / name) != digest:
+            raise ValueError(f"{name} SHA-256 disagrees with manifest.json.")
 
 
 def refresh_hashes(run_dir: Path, *, include_manifest: bool = False) -> dict[str, str]:

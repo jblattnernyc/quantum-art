@@ -15,7 +15,7 @@ from .config import (
     PROJECT_ROOT,
     RUNS_DIR,
 )
-from .hardware import run_hardware, verify_runtime_environment
+from .hardware import recover_hardware, run_hardware, verify_runtime_environment
 from .metadata import DuplicateArtifactError, prepare_mint
 from .render import render_run, verify_run
 from .simulate import run_simulation
@@ -62,6 +62,12 @@ def command_run_hardware(args: argparse.Namespace) -> int:
     print(f"hardware_run_dir: {result['run_dir']}")
     print(f"backend_name: {result['backend_name']}")
     print(f"job_id: {result['job_id']}")
+    return 0
+
+
+def command_recover(args: argparse.Namespace) -> int:
+    result = recover_hardware(Path(args.run_dir).expanduser(), timeout=args.timeout)
+    print(f"Recovered job {result['job_id']} in {result['run_dir']}")
     return 0
 
 
@@ -153,6 +159,11 @@ def build_parser() -> argparse.ArgumentParser:
     hardware.add_argument("--shots", type=int, default=DEFAULT_SHOTS)
     hardware.add_argument("--timeout", type=float, default=7200.0)
     hardware.set_defaults(func=command_run_hardware)
+
+    recover = subparsers.add_parser("recover", help="Retrieve the original IBM job by its archived ID.")
+    recover.add_argument("run_dir")
+    recover.add_argument("--timeout", type=float, default=7200.0)
+    recover.set_defaults(func=command_recover)
 
     render = subparsers.add_parser("render", help="Render a confirmed hardware run.")
     render.add_argument("run_dir", nargs="?")

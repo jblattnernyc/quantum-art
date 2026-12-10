@@ -54,6 +54,18 @@ make all
 
 `make test` reinstalls the local package before running the suite so the tests exercise the current code, not a stale installed copy.
 
+## Recover an interrupted IBM job
+
+If result collection stops after IBM accepts a job, the archive retains the job ID, backend and submission time in `job.json`. Retrieve the original job using your saved Runtime account:
+
+```bash
+.venv/bin/python -m quantum_art.cli recover runs/<run-id>
+```
+
+Recovery checks the returned job ID and backend. A successful collection records IBM's completion timestamp and finalizes the original archive. If the submission outcome is unresolved and the archive lacks a job ID, check your IBM Runtime job history before starting another run.
+
+Use `render` for the first render and `verify` for subsequent checks. After an interruption, repeat the original render command with the same dimensions. The renderer checks existing outputs against a fresh replay and completes matching partial renders. A completed render is protected from replacement. Before generating publication metadata, `mint-prep` checks the hardware records and archived hashes, including the required seed and transpiled circuit files. Investigate any reported discrepancy against the original evidence before publication.
+
 ## Verify the archived example offline
 
 From the repository root, after setup, run:

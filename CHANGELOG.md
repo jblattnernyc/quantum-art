@@ -7,9 +7,11 @@ The format follows a concise release-style structure. Dates use UTC calendar dat
 ## [Unreleased]
 
 ### Added
+- Retain accepted IBM job identifiers for recovery after interrupted collection, validate mint provenance before generating public metadata, and protect previously rendered work from replacement.
 - Offline, read-only artwork verification and a reproducible example from the April 15, 2026 IBM hardware run.
 
 ### Changed
+- Interrupted first renders can resume after validating existing outputs. Mint preparation now requires the archived seed and transpiled circuit and their recorded SHA-256 hashes.
 - Future-facing artist identity defaults now use `AI Universe` and `https://objkt.com/@aiuniverse`; prior run archives remain historical records and are not rewritten.
 - `mint-prep` now compares prior run archives for canonical-artifact, preview, and raw-result hash duplication instead of checking only prior mint metadata.
 - Exact canonical-artifact duplication now aborts mint-prep by default unless `--allow-duplicate-artifact` is supplied.

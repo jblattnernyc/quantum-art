@@ -7,7 +7,7 @@ from typing import Any
 
 from PIL import Image
 
-from .archive import refresh_hashes, update_manifest, write_archive_json, write_archive_text
+from .archive import archive_lock, check_archived_hashes, refresh_hashes, update_manifest, write_archive_json, write_archive_text
 from .config import (
     ARTIST_NAME,
     ARTIST_OBJKT_PROFILE,
@@ -180,7 +180,60 @@ def _duplicate_hash_warnings(
     return artifact_warnings, advisory_warnings
 
 
+def _validate_mint_evidence(run_dir, manifest, backend, job):
+    provenance = read_json(run_dir / "provenance.json")
+    spec = read_json(run_dir / "render_spec.json")
+    records = {"manifest.json": manifest, "job.json": job, "backend.json": backend,
+               "provenance.json": provenance}
+    for name, record in records.items():
+        field = "backend_simulator" if name == "provenance.json" else "simulator"
+        if record.get(field) is not False:
+            raise ValueError(f"{name} requires explicit {field}=false.")
+    if provenance.get("confirmed_hardware") is not True:
+        raise ValueError("provenance.json requires confirmed_hardware=true.")
+    for field in ("backend_name", "job_id", "completed_at_utc", "submitted_at_utc", "shots"):
+        expected = job.get(field)
+        if not expected or expected == "unknown":
+            raise ValueError(f"job.json missing valid {field}.")
+        for name in ("manifest.json", "provenance.json", "backend.json"):
+            if name == "backend.json" and field != "backend_name":
+                continue
+            # Early manifests stored submission time only in job and provenance.
+            if name == "manifest.json" and field == "submitted_at_utc" and field not in manifest:
+                continue
+            if records[name].get(field) != expected:
+                raise ValueError(f"{name} {field} disagrees with job.json.")
+    if provenance.get("run_id") != manifest["run_id"]:
+        raise ValueError("provenance.json run_id disagrees with manifest.json.")
+    hashes = manifest.get("artifact_hashes", {})
+    required = ("seed.json", "circuit_isa.txt", "artwork.png", "artwork_preview.png", "circuit_source.qasm", "circuit_source.txt",
+                "counts.json", "result_raw.json", "backend.json", "job.json", "render_spec.json",
+                "provenance.json")
+    for name in required:
+        if not hashes.get(name):
+            raise ValueError(f"manifest.json missing SHA-256 for {name}.")
+    check_archived_hashes(run_dir, hashes)
+    references = [
+        ("render_spec.json", "artwork.png", spec["canonical_artifact"]["sha256"]),
+        ("render_spec.json", "artwork_preview.png", spec["preview_artifact"]["sha256"]),
+        ("render_spec.json", "counts.json", spec["counts_file_sha256"]),
+        ("provenance.json", "counts.json", provenance.get("counts_sha256")),
+        ("provenance.json", "result_raw.json", provenance.get("result_raw_sha256")),
+        ("manifest.json", "artwork.png", manifest.get("artwork_sha256")),
+        ("manifest.json", "artwork_preview.png", manifest.get("preview_sha256")),
+    ]
+    for record, name, expected in references:
+        if expected != hashes[name]:
+            raise ValueError(f"{record} SHA-256 for {name} disagrees with archived hash.")
+    return hashes
+
+
 def prepare_mint(run_dir: Path, *, allow_duplicate_artifact: bool = False) -> dict[str, Any]:
+    with archive_lock(run_dir):
+        return _prepare_mint(run_dir, allow_duplicate_artifact)
+
+
+def _prepare_mint(run_dir: Path, allow_duplicate_artifact: bool) -> dict[str, Any]:
     manifest = confirmed_manifest(run_dir)
     artwork_path = run_dir / "artwork.png"
     preview_path = run_dir / "artwork_preview.png"
@@ -189,11 +242,12 @@ def prepare_mint(run_dir: Path, *, allow_duplicate_artifact: bool = False) -> di
 
     backend = read_json(run_dir / "backend.json")
     job = read_json(run_dir / "job.json")
-    counts_hash = sha256_file(run_dir / "counts.json")
-    result_hash = sha256_file(run_dir / "result_raw.json")
-    source_hash = sha256_file(run_dir / "circuit_source.qasm")
-    artifact_hash = sha256_file(artwork_path)
-    preview_hash = sha256_file(preview_path)
+    hashes = _validate_mint_evidence(run_dir, manifest, backend, job)
+    counts_hash = hashes["counts.json"]
+    result_hash = hashes["result_raw.json"]
+    source_hash = hashes["circuit_source.qasm"]
+    artifact_hash = hashes["artwork.png"]
+    preview_hash = hashes["artwork_preview.png"]
     circuit_source_text = (run_dir / "circuit_source.txt").read_text(encoding="utf-8")
     with Image.open(artwork_path) as image:
         dimensions = [image.width, image.height]

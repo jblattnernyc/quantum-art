@@ -6,10 +6,15 @@ import io
 import tempfile
 import unittest
 from pathlib import Path
+from types import SimpleNamespace
 from unittest import mock
 
 from PIL import Image
 
+from quantum_art.archive import create_run_archive, refresh_hashes, update_manifest
+from quantum_art.utils import sha256_file
+
+import quantum_art.hardware as hardware_module
 import quantum_art.cli as cli_module
 import quantum_art.metadata as metadata_module
 from quantum_art.circuit_factory import build_circuit, generate_seed_record
@@ -71,6 +76,105 @@ class SmokeTests(unittest.TestCase):
         )
         (run_dir / "circuit_source.qasm").write_text("OPENQASM 2.0;\n", encoding="utf-8")
         (run_dir / "circuit_source.txt").write_text(circuit_source_text, encoding="utf-8")
+
+        write_json(run_dir / "seed.json", {"seed": 1})
+        (run_dir / "circuit_isa.txt").write_text("fixture ISA circuit", encoding="utf-8")
+        job = read_json(run_dir / "job.json")
+        job["backend_name"] = "ibm_fez"
+        write_json(run_dir / "job.json", job)
+        counts_hash = sha256_file(run_dir / "counts.json")
+        artifact_hash = sha256_file(run_dir / "artwork.png")
+        preview_hash = sha256_file(run_dir / "artwork_preview.png")
+        write_json(run_dir / "provenance.json", {
+            **job, "backend_simulator": False, "confirmed_hardware": True, "run_id": run_id,
+            "counts_sha256": counts_hash, "result_raw_sha256": sha256_file(run_dir / "result_raw.json"),
+        })
+        write_json(run_dir / "render_spec.json", {
+            "counts_file_sha256": counts_hash, "canonical_artifact": {"sha256": artifact_hash},
+            "preview_artifact": {"sha256": preview_hash},
+        })
+        update_manifest(run_dir, **job, artwork_sha256=artifact_hash, preview_sha256=preview_hash)
+        refresh_hashes(run_dir)
+
+    def test_mint_evidence_errors_precede_publication(self):
+        for file, field, value, message in [
+            ("job.json", "simulator", None, "simulator=false"),
+            ("backend.json", "backend_name", "other", "backend_name disagrees"),
+            ("provenance.json", "job_id", "other", "job_id disagrees"),
+            ("counts.json", "shots", 1, "counts.json SHA-256"),
+        ]:
+            with self.subTest(file=file, field=field), tempfile.TemporaryDirectory() as tmp:
+                run = Path(tmp)
+                self._write_confirmed_run(run, run_id="example")
+                payload = read_json(run / file)
+                payload[field] = value
+                write_json(run / file, payload)
+                before = {p: p.read_bytes() for p in run.iterdir()}
+                with self.assertRaisesRegex(ValueError, message):
+                    prepare_mint(run)
+                self.assertEqual(before, {p: p.read_bytes() for p in run.iterdir()})
+
+    def test_mint_requires_seed_and_isa_evidence(self):
+        for name in ("seed.json", "circuit_isa.txt"):
+            for failure in ("missing entry", "missing file", "missing both", "altered file"):
+                with self.subTest(name=name, failure=failure), tempfile.TemporaryDirectory() as tmp:
+                    run = Path(tmp)
+                    self._write_confirmed_run(run, run_id="example")
+                    manifest = read_json(run / "manifest.json")
+                    if failure in ("missing entry", "missing both"):
+                        del manifest["artifact_hashes"][name]
+                        write_json(run / "manifest.json", manifest)
+                    if failure in ("missing file", "missing both"):
+                        (run / name).unlink()
+                    if failure == "altered file":
+                        (run / name).write_bytes(b"changed")
+                    before = {p: p.read_bytes() for p in run.iterdir()}
+                    with self.assertRaisesRegex((FileNotFoundError, ValueError), name):
+                        prepare_mint(run)
+                    self.assertEqual(before, {p: p.read_bytes() for p in run.iterdir()})
+
+    def test_timeout_and_recovery_use_single_submission(self):
+        with tempfile.TemporaryDirectory() as tmp, contextlib.ExitStack() as stack:
+            def patch(name, **kwargs):
+                return stack.enter_context(mock.patch.object(hardware_module, name, **kwargs))
+
+            run, run_id = create_run_archive("hardware", runs_dir=Path(tmp))
+            patch("create_run_archive", return_value=(run, run_id))
+            service = patch("load_service").return_value
+            backend = SimpleNamespace(name="test_qpu")
+            patch("candidate_backends", return_value=[backend, backend])
+            patch("backend_metadata", return_value={"backend_name": backend.name, "simulator": False})
+            patch("generate_preset_pass_manager").return_value.run.side_effect = lambda circuit: circuit
+            sampler = patch("SamplerV2").return_value
+            job = sampler.run.return_value
+            job.job_id.return_value = "test-job"
+            job.backend.return_value = backend
+            job.status.return_value = "RUNNING"
+            job.result.side_effect = TimeoutError()
+            with self.assertRaisesRegex(RuntimeError, "test-job"):
+                hardware_module.run_hardware(qubits=2, depth=1, shots=4, timeout=0)
+            submission = read_json(run / "job.json")
+            self.assertEqual(submission["job_id"], "test-job")
+            self.assertEqual(submission["backend_name"], backend.name)
+            manifest = read_json(run / "manifest.json")
+            self.assertEqual(manifest["status"], "hardware_recovery_needed")
+            self.assertEqual(manifest["last_failure"]["error_type"], "TimeoutError")
+            service.job.return_value = job
+            job.result.side_effect = None
+            register = SimpleNamespace(get_counts=lambda: {"00": 4})
+            job.result.return_value = [SimpleNamespace(data=SimpleNamespace(meas=register))]
+            job.status.return_value = "DONE"
+            job.metrics.return_value = {"timestamps": {"finished": "2026-12-10T18:01:00Z"}}
+            with contextlib.redirect_stdout(io.StringIO()):
+                self.assertEqual(cli_module.main(["recover", str(run)]), 0)
+            service.job.assert_called_once_with("test-job")
+            sampler.run.assert_called_once()
+            completed = read_json(run / "job.json")
+            self.assertEqual(completed["submitted_at_utc"], submission["submitted_at_utc"])
+            self.assertEqual(completed["completed_at_utc"], "2026-12-10T18:01:00Z")
+            self.assertTrue(read_json(run / "manifest.json")["confirmed_hardware"])
+            with self.assertRaisesRegex(ValueError, "unconfirmed"):
+                hardware_module.recover_hardware(run)
 
     def test_seeded_circuit_has_expected_registers(self) -> None:
         seed = generate_seed_record("test-run", qubits=5, depth=2)

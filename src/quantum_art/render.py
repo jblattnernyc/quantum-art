@@ -11,7 +11,7 @@ from typing import Any
 
 from PIL import Image, ImageDraw
 
-from .archive import refresh_hashes, update_manifest, write_archive_json
+from .archive import archive_lock, check_archived_hashes, update_manifest, write_archive_json
 from .config import DEFAULT_PREVIEW_SIZE, DEFAULT_RENDER_SIZE
 from .hardware import confirmed_manifest
 from .utils import read_json, sha256_file, utc_timestamp
@@ -158,12 +158,58 @@ def render_run(
     size: int = DEFAULT_RENDER_SIZE,
     preview_size: int = DEFAULT_PREVIEW_SIZE,
 ) -> dict[str, Any]:
-    confirmed_manifest(run_dir)
+    with archive_lock(run_dir):
+        manifest = confirmed_manifest(run_dir)
+        names = ("artwork.png", "render_spec.json", "artwork_preview.png")
+        recorded = manifest.get("artifact_hashes", {})
+        finalized = manifest.get("status") in {"artwork_rendered", "mint_prep_complete"}
+        # Older renderers could record the output hashes just before updating status.
+        legacy_pending = manifest.get("status") == "confirmed_hardware_complete"
+        recorded_render = any(name in recorded for name in names)
+        if finalized or manifest.get("artwork_sha256") or (recorded_render and not legacy_pending):
+            raise FileExistsError("Archived render_spec.json or artwork record exists. Use verify.")
+        check_archived_hashes(run_dir, recorded)
+        if min(size, preview_size) < 1:
+            raise ValueError("Image dimensions must be positive.")
+
+        with TemporaryDirectory(dir=run_dir, prefix=".render-") as temp:
+            stage = Path(temp)
+            spec = _stage_render(run_dir, stage, size, preview_size)
+            # Earlier renderers could stop after writing one or both PNGs. Adopt
+            # existing files only when they match this replay of the hardware data.
+            for name in names:
+                target = run_dir / name
+                if target.exists():
+                    if name == "render_spec.json":
+                        previous = read_json(target)
+                        candidate = {**spec, "created_at_utc": previous["created_at_utc"]}
+                        if candidate != previous:
+                            raise ValueError(f"Interrupted render has a conflicting {name}.")
+                        spec = previous
+                    elif sha256_file(target) != sha256_file(stage / name):
+                        raise ValueError(f"Interrupted render has a conflicting {name}.")
+            for name in names:
+                target = run_dir / name
+                if not target.exists():
+                    target.hardlink_to(stage / name)
+
+        artwork_path = run_dir / "artwork.png"
+        preview_path = run_dir / "artwork_preview.png"
+        hashes = {**recorded, **{name: sha256_file(run_dir / name) for name in names}}
+        update_manifest(
+            run_dir, status="artwork_rendered", artifact_hashes=hashes,
+            artwork_path=str(artwork_path), artwork_sha256=hashes["artwork.png"],
+            preview_path=str(preview_path), preview_sha256=hashes["artwork_preview.png"],
+        )
+        return {"artwork_path": artwork_path, "preview_path": preview_path, "render_spec": spec}
+
+
+def _stage_render(run_dir: Path, stage: Path, size: int, preview_size: int) -> dict[str, Any]:
     counts_payload = read_json(run_dir / "counts.json")
     counts = counts_payload["counts"]
     image, spec = build_artwork(counts, size=size)
-    artwork_path = run_dir / "artwork.png"
-    preview_path = run_dir / "artwork_preview.png"
+    artwork_path = stage / "artwork.png"
+    preview_path = stage / "artwork_preview.png"
     image.save(artwork_path, format="PNG")
     image.resize((preview_size, preview_size), Image.Resampling.LANCZOS).save(preview_path, format="PNG")
     spec.update(
@@ -183,14 +229,5 @@ def render_run(
             },
         }
     )
-    write_archive_json(run_dir, "render_spec.json", spec)
-    refresh_hashes(run_dir)
-    update_manifest(
-        run_dir,
-        status="artwork_rendered",
-        artwork_path=str(artwork_path),
-        artwork_sha256=spec["canonical_artifact"]["sha256"],
-        preview_path=str(preview_path),
-        preview_sha256=spec["preview_artifact"]["sha256"],
-    )
-    return {"artwork_path": artwork_path, "preview_path": preview_path, "render_spec": spec}
+    write_archive_json(stage, "render_spec.json", spec)
+    return spec
